@@ -145,7 +145,7 @@ btn_backup = "Backup"
 restore_title = "Restore World Backup"
 restore_body = "The current world folder will be moved to a safety backup before extracting this archive."
 restore_running_warn = "Stop server to restore backups"
-pregen_header = "WORLD PRE-GENERATOR (CHUNKFORGE)"
+pregen_header = "WORLD PRE-GENERATOR"
 
 [config]
 title = "Configuration"

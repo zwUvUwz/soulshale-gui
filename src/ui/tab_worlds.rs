@@ -241,6 +241,40 @@ fn format_eta(eta_secs: Option<u64>) -> String {
     }
 }
 
+/// Map GUI world label to Soulshale's built-in dimension key for `soulshale pregen`.
+fn to_dimension_key(world: &str) -> String {
+    let w = world.trim();
+    if w.is_empty() || w.eq_ignore_ascii_case("world") || w.eq_ignore_ascii_case("overworld") {
+        "minecraft:overworld".to_owned()
+    } else if w.contains(':') {
+        w.to_owned()
+    } else {
+        match w.to_ascii_lowercase().as_str() {
+            "the_nether" | "nether" => "minecraft:the_nether".to_owned(),
+            "the_end" | "end" => "minecraft:the_end".to_owned(),
+            _ => w.to_owned(),
+        }
+    }
+}
+
+/// Format Soulshale built-in engine pregen commands (zero plugin dependency).
+pub fn format_native_pregen_start(ui: &ChunkForgeUiState) -> Vec<String> {
+    let dim = to_dimension_key(&ui.world);
+    let shape = if ui.shape_idx == 1 {
+        "circle"
+    } else {
+        "square"
+    };
+    let cx = ui.center_x.trim().parse::<i64>().unwrap_or(0);
+    let cz = ui.center_z.trim().parse::<i64>().unwrap_or(0);
+    let r = ui.radius_x.trim().parse::<u64>().unwrap_or(1000).max(16);
+    vec![
+        format!("soulshale pregen start {dim} center {cx} {cz} radius {r} blocks shape {shape}"),
+        "soulshale pregen confirm".to_owned(),
+    ]
+}
+
+/// Format ChunkForge plugin commands (`/cf`, never legacy `/chunky`).
 pub fn format_start_command(ui: &ChunkForgeUiState) -> Vec<String> {
     let world = if ui.world.trim().is_empty() {
         "world"
@@ -255,12 +289,12 @@ pub fn format_start_command(ui: &ChunkForgeUiState) -> Vec<String> {
     let rz = ui.radius_z.trim().parse::<f64>().unwrap_or(rx).max(0.0);
 
     vec![
-        format!("chunky world {world}"),
-        format!("chunky shape {shape}"),
-        format!("chunky pattern {pattern}"),
-        format!("chunky center {cx} {cz}"),
-        format!("chunky radius {rx} {rz}"),
-        "chunky start".to_owned(),
+        format!("cf world {world}"),
+        format!("cf shape {shape}"),
+        format!("cf pattern {pattern}"),
+        format!("cf center {cx} {cz}"),
+        format!("cf radius {rx} {rz}"),
+        "cf start".to_owned(),
     ]
 }
 
@@ -545,6 +579,11 @@ pub fn show(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
 fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
     let p = app.palette();
     let t = app.t();
+    let server_active = app.process.state().is_active();
+    let has_chunkforge = app
+        .plugins
+        .iter()
+        .any(|pl| pl.name.eq_ignore_ascii_case("chunkforge") && pl.enabled);
     let mut cmds_to_send: Vec<String> = Vec::new();
     let mut refresh_now = false;
 
@@ -577,7 +616,14 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             card_header(ui, p, Icon::Dashboard, t.pregen_header());
-            if let Some(ref st) = app.chunkforge.cached_status {
+            if has_chunkforge {
+                pill_badge(ui, p.accent_bg, p.accent, p.accent, "cf + native");
+            } else {
+                pill_badge(ui, p.control, p.text_secondary, p.border, "soulshale pregen");
+            }
+            if !server_active {
+                pill_badge(ui, p.control, p.text_muted, p.border, t.status_offline());
+            } else if let Some(ref st) = app.chunkforge.cached_status {
                 let (lbl, col, bg) = if st.any_running {
                     ("RUNNING", p.ok, p.ok_bg)
                 } else if st.trim_active {
@@ -598,19 +644,17 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 if let Some(ref reason) = st.throttle_reason {
                     ui.label(RichText::new(format!("[{reason}]")).size(11.0).color(p.warn));
                 }
-            } else {
-                ui.label(
-                    RichText::new("status.json not yet written")
-                        .size(11.0)
-                        .color(p.text_muted),
-                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tool_icon_button(ui, p, true, Icon::Refresh, t.btn_refresh(), 92.0) {
+                if has_chunkforge && tool_icon_button(ui, p, true, Icon::Refresh, t.btn_refresh(), 92.0) {
                     refresh_now = true;
                 }
-                if tool_button(ui, p, true, "Progress", 76.0) {
-                    cmds_to_send.push("chunky progress".to_owned());
+                if tool_button(ui, p, server_active, "Status", 72.0) {
+                    if has_chunkforge {
+                        cmds_to_send.push("cf progress".to_owned());
+                    } else {
+                        cmds_to_send.push("soulshale pregen status".to_owned());
+                    }
                 }
             });
         });
@@ -630,6 +674,10 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
 
             ui.add_space(8.0);
             ui.label(RichText::new("Shape:").size(12.0).color(p.text_secondary));
+            let shape_limit = if has_chunkforge { SHAPES.len() } else { 2 };
+            if app.chunkforge.shape_idx >= shape_limit {
+                app.chunkforge.shape_idx = 0;
+            }
             let cur_shape = SHAPES
                 .get(app.chunkforge.shape_idx)
                 .copied()
@@ -638,25 +686,27 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 .selected_text(cur_shape)
                 .width(110.0)
                 .show_ui(ui, |ui| {
-                    for (idx, s) in SHAPES.iter().enumerate() {
+                    for (idx, s) in SHAPES.iter().take(shape_limit).enumerate() {
                         ui.selectable_value(&mut app.chunkforge.shape_idx, idx, *s);
                     }
                 });
 
-            ui.add_space(8.0);
-            ui.label(RichText::new("Pattern:").size(12.0).color(p.text_secondary));
-            let cur_pat = PATTERNS
-                .get(app.chunkforge.pattern_idx)
-                .copied()
-                .unwrap_or("concentric");
-            egui::ComboBox::from_id_salt("cf_pattern_combo")
-                .selected_text(cur_pat)
-                .width(115.0)
-                .show_ui(ui, |ui| {
-                    for (idx, pat) in PATTERNS.iter().enumerate() {
-                        ui.selectable_value(&mut app.chunkforge.pattern_idx, idx, *pat);
-                    }
-                });
+            if has_chunkforge {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Pattern:").size(12.0).color(p.text_secondary));
+                let cur_pat = PATTERNS
+                    .get(app.chunkforge.pattern_idx)
+                    .copied()
+                    .unwrap_or("concentric");
+                egui::ComboBox::from_id_salt("cf_pattern_combo")
+                    .selected_text(cur_pat)
+                    .width(115.0)
+                    .show_ui(ui, |ui| {
+                        for (idx, pat) in PATTERNS.iter().enumerate() {
+                            ui.selectable_value(&mut app.chunkforge.pattern_idx, idx, *pat);
+                        }
+                    });
+            }
         });
 
         ui.add_space(6.0);
@@ -666,16 +716,26 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
             ui.add(egui::TextEdit::singleline(&mut app.chunkforge.center_x).desired_width(64.0));
             ui.label(RichText::new("Z:").size(12.0).color(p.text_secondary));
             ui.add(egui::TextEdit::singleline(&mut app.chunkforge.center_z).desired_width(64.0));
-            if tool_button(ui, p, true, "Spawn", 62.0) {
-                cmds_to_send.push(format!("chunky world {}", app.chunkforge.world.trim()));
-                cmds_to_send.push("chunky spawn".to_owned());
+            if tool_button(ui, p, server_active, "Spawn", 62.0) {
+                if has_chunkforge {
+                    cmds_to_send.push(format!("cf world {}", app.chunkforge.world.trim()));
+                    cmds_to_send.push("cf spawn".to_owned());
+                } else {
+                    let dim = to_dimension_key(&app.chunkforge.world);
+                    let r = app.chunkforge.radius_x.trim().parse::<u64>().unwrap_or(1000).max(16);
+                    let shape = if app.chunkforge.shape_idx == 1 { "circle" } else { "square" };
+                    cmds_to_send.push(format!("soulshale pregen start {dim} spawn radius {r} blocks shape {shape}"));
+                    cmds_to_send.push("soulshale pregen confirm".to_owned());
+                }
             }
 
             ui.add_space(10.0);
             ui.label(RichText::new("Radius X:").size(12.0).color(p.text_secondary));
             ui.add(egui::TextEdit::singleline(&mut app.chunkforge.radius_x).desired_width(64.0));
-            ui.label(RichText::new("Z:").size(12.0).color(p.text_secondary));
-            ui.add(egui::TextEdit::singleline(&mut app.chunkforge.radius_z).desired_width(64.0));
+            if has_chunkforge {
+                ui.label(RichText::new("Z:").size(12.0).color(p.text_secondary));
+                ui.add(egui::TextEdit::singleline(&mut app.chunkforge.radius_z).desired_width(64.0));
+            }
 
             for preset in ["500", "1000", "2500", "5000"] {
                 if tool_button(ui, p, true, preset, 52.0) {
@@ -683,9 +743,15 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                     app.chunkforge.radius_z = preset.to_owned();
                 }
             }
-            if tool_button(ui, p, true, "WorldBorder", 92.0) {
-                cmds_to_send.push(format!("chunky world {}", app.chunkforge.world.trim()));
-                cmds_to_send.push("chunky worldborder".to_owned());
+            if tool_button(ui, p, server_active, "WorldBorder", 92.0) {
+                if has_chunkforge {
+                    cmds_to_send.push(format!("cf world {}", app.chunkforge.world.trim()));
+                    cmds_to_send.push("cf worldborder".to_owned());
+                } else {
+                    let dim = to_dimension_key(&app.chunkforge.world);
+                    cmds_to_send.push(format!("soulshale pregen start {dim} worldborder"));
+                    cmds_to_send.push("soulshale pregen confirm".to_owned());
+                }
             }
         });
 
@@ -701,12 +767,16 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
             .is_some_and(|ts| ts.elapsed() < Duration::from_secs(15));
 
         ui.horizontal_wrapped(|ui| {
-            if solid_icon_button(ui, true, Icon::Play, "Start", p.ok, Color32::WHITE, 88.0, BTN_H) {
-                cmds_to_send.extend(format_start_command(&app.chunkforge));
+            if solid_icon_button(ui, server_active, Icon::Play, "Start", p.ok, Color32::WHITE, 88.0, BTN_H) {
+                if has_chunkforge {
+                    cmds_to_send.extend(format_start_command(&app.chunkforge));
+                } else {
+                    cmds_to_send.extend(format_native_pregen_start(&app.chunkforge));
+                }
             }
             if solid_icon_button(
                 ui,
-                true,
+                server_active,
                 Icon::Stop,
                 "Pause",
                 p.warn,
@@ -714,11 +784,15 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 88.0,
                 BTN_H,
             ) {
-                cmds_to_send.push(format!("chunky pause {}", app.chunkforge.world.trim()));
+                if has_chunkforge {
+                    cmds_to_send.push(format!("cf pause {}", app.chunkforge.world.trim()));
+                } else {
+                    cmds_to_send.push(format!("soulshale pregen pause {}", to_dimension_key(&app.chunkforge.world)));
+                }
             }
             if solid_icon_button(
                 ui,
-                true,
+                server_active,
                 Icon::Refresh,
                 "Continue",
                 p.accent,
@@ -726,7 +800,11 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 98.0,
                 BTN_H,
             ) {
-                cmds_to_send.push(format!("chunky continue {}", app.chunkforge.world.trim()));
+                if has_chunkforge {
+                    cmds_to_send.push(format!("cf continue {}", app.chunkforge.world.trim()));
+                } else {
+                    cmds_to_send.push(format!("soulshale pregen continue {}", to_dimension_key(&app.chunkforge.world)));
+                }
             }
             let cancel_label = if confirm_cancel {
                 "Confirm Cancel"
@@ -735,7 +813,7 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
             };
             if solid_icon_button(
                 ui,
-                true,
+                server_active,
                 Icon::X,
                 cancel_label,
                 p.err,
@@ -745,63 +823,88 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
             ) {
                 if confirm_cancel {
                     app.chunkforge.confirm_cancel_at = None;
-                    cmds_to_send.push(format!("chunky cancel {}", app.chunkforge.world.trim()));
-                    cmds_to_send.push("chunky confirm".to_owned());
+                    if has_chunkforge {
+                        cmds_to_send.push(format!("cf cancel {}", app.chunkforge.world.trim()));
+                        cmds_to_send.push("cf confirm".to_owned());
+                    } else {
+                        cmds_to_send.push(format!("soulshale pregen cancel {}", to_dimension_key(&app.chunkforge.world)));
+                    }
                 } else {
                     app.chunkforge.confirm_cancel_at = Some(Instant::now());
                 }
             }
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("Max Inhabited:").size(11.0).color(p.text_muted));
-            ui.add(
-                egui::TextEdit::singleline(&mut app.chunkforge.max_inhabited_ticks)
-                    .desired_width(56.0),
-            );
-            let trim_label = if confirm_trim { "Confirm Trim" } else { "Trim" };
-            if tool_button(ui, p, true, trim_label, if confirm_trim { 104.0 } else { 68.0 }) {
-                if confirm_trim {
-                    app.chunkforge.confirm_trim_at = None;
-                    let shape = SHAPES
-                        .get(app.chunkforge.shape_idx)
-                        .copied()
-                        .unwrap_or("square");
-                    let cx = app.chunkforge.center_x.trim().parse::<f64>().unwrap_or(0.0);
-                    let cz = app.chunkforge.center_z.trim().parse::<f64>().unwrap_or(0.0);
-                    let rx = app
-                        .chunkforge
-                        .radius_x
-                        .trim()
-                        .parse::<f64>()
-                        .unwrap_or(1000.0);
-                    let rz = app
-                        .chunkforge
-                        .radius_z
-                        .trim()
-                        .parse::<f64>()
-                        .unwrap_or(rx);
-                    let inh = app
-                        .chunkforge
-                        .max_inhabited_ticks
-                        .trim()
-                        .parse::<i64>()
-                        .unwrap_or(0);
-                    cmds_to_send.push(format!(
-                        "chunky trim {} {shape} {cx} {cz} {rx} {rz} {inh}",
-                        app.chunkforge.world.trim()
-                    ));
-                } else {
-                    app.chunkforge.confirm_trim_at = Some(Instant::now());
+            if has_chunkforge {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Max Inhabited:").size(11.0).color(p.text_muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.chunkforge.max_inhabited_ticks)
+                        .desired_width(56.0),
+                );
+                let trim_label = if confirm_trim { "Confirm Trim" } else { "Trim" };
+                if tool_button(ui, p, server_active, trim_label, if confirm_trim { 104.0 } else { 68.0 }) {
+                    if confirm_trim {
+                        app.chunkforge.confirm_trim_at = None;
+                        let shape = SHAPES
+                            .get(app.chunkforge.shape_idx)
+                            .copied()
+                            .unwrap_or("square");
+                        let cx = app.chunkforge.center_x.trim().parse::<f64>().unwrap_or(0.0);
+                        let cz = app.chunkforge.center_z.trim().parse::<f64>().unwrap_or(0.0);
+                        let rx = app
+                            .chunkforge
+                            .radius_x
+                            .trim()
+                            .parse::<f64>()
+                            .unwrap_or(1000.0);
+                        let rz = app
+                            .chunkforge
+                            .radius_z
+                            .trim()
+                            .parse::<f64>()
+                            .unwrap_or(rx);
+                        let inh = app
+                            .chunkforge
+                            .max_inhabited_ticks
+                            .trim()
+                            .parse::<i64>()
+                            .unwrap_or(0);
+                        cmds_to_send.push(format!(
+                            "cf trim {} {shape} {cx} {cz} {rx} {rz} {inh}",
+                            app.chunkforge.world.trim()
+                        ));
+                    } else {
+                        app.chunkforge.confirm_trim_at = Some(Instant::now());
+                    }
                 }
-            }
-            if tool_button(ui, p, true, "List Undo", 80.0) {
-                cmds_to_send.push(format!("chunky trim list {}", app.chunkforge.world.trim()));
+                if tool_button(ui, p, server_active, "List Undo", 80.0) {
+                    cmds_to_send.push(format!("cf trim list {}", app.chunkforge.world.trim()));
+                }
             }
         });
 
         ui.add_space(8.0);
 
-        if let Some(ref st) = app.chunkforge.cached_status {
+        if !has_chunkforge {
+            egui::Frame::NONE
+                .fill(p.control)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .corner_radius(egui::CornerRadius::same(crate::ui::theme::RADIUS_CONTROL))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new(if server_active {
+                            "Using Soulshale built-in `soulshale pregen` (click Status or check Console for progress)."
+                        } else {
+                            "Start the server to run built-in `soulshale pregen`."
+                        })
+                        .monospace()
+                        .size(11.0)
+                        .color(p.text_secondary),
+                    );
+                });
+        } else if let Some(ref st) = app.chunkforge.cached_status {
             let selected_task = st
                 .tasks
                 .iter()
@@ -843,10 +946,14 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(
-                            RichText::new("No active ChunkForge tasks.")
-                                .monospace()
-                                .size(11.0)
-                                .color(p.text_secondary),
+                            RichText::new(if server_active {
+                                "No active ChunkForge tasks."
+                            } else {
+                                "Server offline — start server to run pre-generation."
+                            })
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_secondary),
                         );
                     });
             }
@@ -880,12 +987,12 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                         if tool_button(
                             ui,
                             p,
-                            true,
+                            server_active,
                             &format!("Restore {} ({})", run.run_id, format_size(run.bytes)),
                             180.0,
                         ) {
                             cmds_to_send
-                                .push(format!("chunky trim undo {} {}", run.run_id, run.world));
+                                .push(format!("cf trim undo {} {}", run.run_id, run.world));
                         }
                     }
                 });
@@ -899,9 +1006,11 @@ fn show_chunkforge_panel(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.label(
-                        RichText::new(
-                            "ChunkForge waiting for server telemetry (plugins/chunkforge/tasks/status.json)",
-                        )
+                        RichText::new(if server_active {
+                            "ChunkForge ready (`cf`). Waiting for telemetry (plugins/chunkforge/tasks/status.json)."
+                        } else {
+                            "Server offline — start server to run pre-generation."
+                        })
                         .monospace()
                         .size(11.0)
                         .color(p.text_secondary),

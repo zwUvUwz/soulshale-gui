@@ -14,6 +14,7 @@ use soulshale_gui::config::worlds::{create_world_backup, restore_world_backup};
 use soulshale_gui::server::ansi::{detect_log_level, parse_ansi_spans, LogLevel, LogLine};
 use soulshale_gui::server::log_parser::{parse_log_event, LogEvent};
 use soulshale_gui::ui::tab_console::BASE_COMMANDS;
+use soulshale_gui::ui::tab_worlds::{format_native_pregen_start, format_start_command, ChunkForgeUiState};
 
 #[test]
 fn ansi_parser_strips_codes_and_extracts_colors() {
@@ -363,8 +364,22 @@ fn console_autocomplete_uses_soulshale_native_commands() {
     assert!(cmds.contains(&"wm "));
     assert!(cmds.contains(&"pc "));
     assert!(cmds.contains(&"soulshale pregen "));
+    assert!(cmds.contains(&"cf "));
     assert!(!cmds.contains(&"cmi "));
     assert!(!cmds.contains(&"mw "));
+    assert!(!cmds.contains(&"chunky "));
+
+    let st = ChunkForgeUiState::default();
+    let cf_cmds = format_start_command(&st);
+    assert!(cf_cmds.iter().all(|c| c.starts_with("cf ")));
+    let native_cmds = format_native_pregen_start(&st);
+    assert_eq!(
+        native_cmds,
+        vec![
+            "soulshale pregen start minecraft:overworld center 0 0 radius 1000 blocks shape square",
+            "soulshale pregen confirm"
+        ]
+    );
 }
 
 #[test]

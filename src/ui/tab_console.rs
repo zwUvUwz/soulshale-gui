@@ -50,7 +50,7 @@ pub const BASE_COMMANDS: &[(&str, &str)] = &[
     ("mp ", "MotdPing commands"),
     ("ph ", "PlaceholderHub commands"),
     ("mcmmostats ", "McMmoStats commands"),
-    ("chunky ", "ChunkForge pregen commands"),
+    ("cf ", "ChunkForge pregen commands"),
 ];
 
 pub fn show(app: &mut SoulshaleApp, ui: &mut egui::Ui) {

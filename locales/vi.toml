@@ -145,7 +145,7 @@ btn_backup = "Sao lưu"
 restore_title = "Khôi phục bản sao lưu"
 restore_body = "Thư mục thế giới hiện tại sẽ được dời sang bản dự phòng an toàn trước khi giải nén bản sao lưu này."
 restore_running_warn = "Dừng server để khôi phục"
-pregen_header = "TẠO TRƯỚC THẾ GIỚI (CHUNKFORGE)"
+pregen_header = "TẠO TRƯỚC THẾ GIỚI"
 
 [config]
 title = "Cấu hình"
