@@ -1,0 +1,10 @@
+pub mod app;
+pub mod charts;
+pub mod icons;
+pub mod tab_config;
+pub mod tab_console;
+pub mod tab_overview;
+pub mod tab_players;
+pub mod tab_plugins;
+pub mod tab_worlds;
+pub mod theme;

@@ -1,0 +1,8 @@
+/target/
+*.bak
+*.log
+*.tmp
+soulshale-gui.toml
+prefs.toml
+.DS_Store
+Thumbs.db
