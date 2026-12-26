@@ -132,14 +132,23 @@ pub fn show(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
 
     ui.add_space(8.0);
 
-    // Open Bukkit Layer Runtime Strip
+    // Open Bukkit Layer Runtime Strip (quiet standby strip when 0 Java plugins are present)
     let jdk_major = app.effective_jdk_major();
     let jdk_summary = app
         .effective_jdk_summary()
         .unwrap_or_else(|| "None detected".into());
-    let (banner_bg, banner_fg, banner_text) = if jdk_major >= 25 {
+    let downloading = app.jdk_download_rx.is_some();
+    let (banner_bg, banner_fg, banner_border, banner_text) = if java_count == 0 && !downloading {
+        (
+            p.control,
+            p.text_muted,
+            p.border,
+            "Open Bukkit Layer: Standby (0 Java plugins — JVM not started)".to_string(),
+        )
+    } else if jdk_major >= 25 {
         (
             p.ok_bg,
+            p.ok,
             p.ok,
             format!("Open Bukkit Runtime: {jdk_summary}  •  Hot-Reload ready"),
         )
@@ -147,13 +156,14 @@ pub fn show(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
         (
             p.warn_bg,
             p.warn,
+            p.warn,
             format!("Open Bukkit requires Java 25+ (current: {jdk_summary})."),
         )
     };
 
     Frame::NONE
         .fill(banner_bg)
-        .stroke(Stroke::new(1.0_f32, banner_fg))
+        .stroke(Stroke::new(1.0_f32, banner_border))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -164,21 +174,22 @@ pub fn show(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                         app.config_sub_tab = ConfigSubTab::LaunchRuntime;
                         app.request_tab_switch(ActiveTab::Config);
                     }
-                    let downloading = app.jdk_download_rx.is_some();
-                    if solid_icon_button(
-                        ui,
-                        !downloading,
-                        Icon::Download,
-                        if downloading {
-                            "Downloading..."
-                        } else {
-                            "Temurin 25"
-                        },
-                        p.ok,
-                        Color32::WHITE,
-                        116.0,
-                        BTN_H,
-                    ) {
+                    if (java_count > 0 || downloading)
+                        && solid_icon_button(
+                            ui,
+                            !downloading,
+                            Icon::Download,
+                            if downloading {
+                                "Downloading..."
+                            } else {
+                                "Temurin 25"
+                            },
+                            p.ok,
+                            Color32::WHITE,
+                            116.0,
+                            BTN_H,
+                        )
+                    {
                         app.trigger_temurin_download();
                     }
                 });

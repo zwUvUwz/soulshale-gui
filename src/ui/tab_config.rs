@@ -164,6 +164,38 @@ fn show_launch_runtime(app: &mut SoulshaleApp, ui: &mut egui::Ui) {
                 });
 
                 ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("soulshale.toml — [plugins.openbukkit]")
+                        .size(11.5)
+                        .strong()
+                        .color(p.text_secondary),
+                );
+                let mut ob_changed = false;
+                if ui
+                    .checkbox(
+                        &mut app.soulshale_toml.openbukkit_auto_setup,
+                        "auto-setup — Auto-download layer & Temurin when .jar plugins exist",
+                    )
+                    .changed()
+                {
+                    ob_changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut app.soulshale_toml.openbukkit_auto_update,
+                        "auto-update — Replace Open Bukkit layer on startup when newer",
+                    )
+                    .changed()
+                {
+                    ob_changed = true;
+                }
+                if ob_changed {
+                    let _ = app.soulshale_toml.sync_fields_to_raw();
+                }
+
+                ui.add_space(10.0);
                 let downloading = app.jdk_download_rx.is_some();
                 if solid_icon_button(
                     ui,

@@ -17,6 +17,8 @@ pub struct SoulshaleToml {
     pub budget_cpu: String,
     pub budget_memory: String,
     pub parallel_dimensions: Option<bool>,
+    pub openbukkit_auto_setup: bool,
+    pub openbukkit_auto_update: bool,
 }
 
 impl Default for SoulshaleToml {
@@ -27,6 +29,8 @@ impl Default for SoulshaleToml {
             budget_cpu: String::new(),
             budget_memory: String::new(),
             parallel_dimensions: None,
+            openbukkit_auto_setup: true,
+            openbukkit_auto_update: false,
         }
     }
 }
@@ -73,12 +77,24 @@ impl SoulshaleToml {
             .and_then(|t| t.get("parallel-dimensions"))
             .and_then(|v| v.as_bool());
 
+        let ob = doc.get("plugins").and_then(|p| p.get("openbukkit"));
+        let openbukkit_auto_setup = ob
+            .and_then(|t| t.get("auto-setup"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let openbukkit_auto_update = ob
+            .and_then(|t| t.get("auto-update"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         Ok(Self {
             raw,
             profile,
             budget_cpu,
             budget_memory,
             parallel_dimensions,
+            openbukkit_auto_setup,
+            openbukkit_auto_update,
         })
     }
 
@@ -113,6 +129,10 @@ impl SoulshaleToml {
             ensure_nested_table(&mut doc, &["performance", "tick"])["parallel-dimensions"] =
                 value(pd);
         }
+
+        let ob = ensure_nested_table(&mut doc, &["plugins", "openbukkit"]);
+        ob["auto-setup"] = value(self.openbukkit_auto_setup);
+        ob["auto-update"] = value(self.openbukkit_auto_update);
 
         self.raw = doc.to_string();
         Ok(())
