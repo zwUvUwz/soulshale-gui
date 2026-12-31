@@ -572,10 +572,20 @@ impl SoulshaleApp {
         if let Some(pid) = self.process.detect_external(&self.server_bin, &self.working_dir) {
             self.process.attach_external(pid, &self.working_dir);
             self.metrics.mark_started();
-            self.push_log(LogLine::system(format!(
-                "[SoulshaleGUI] Attached to running Soulshale (PID {pid}) — tailing logs/latest.log."
-            )));
-            self.notify(format!("Attached to external Soulshale (PID {pid})"), false);
+            if self.process.state().is_external() {
+                self.push_log(LogLine::system(format!(
+                    "[SoulshaleGUI] Attached to running Soulshale (PID {pid}) — tailing logs/latest.log."
+                )));
+                self.notify(format!("Attached to external Soulshale (PID {pid})"), false);
+            } else {
+                self.push_log(LogLine::system(format!(
+                    "[SoulshaleGUI] Reconnected to Soulshale broker (PID {pid}) — full console & graceful Stop restored."
+                )));
+                self.notify(
+                    format!("Reconnected to managed Soulshale (PID {pid})"),
+                    false,
+                );
+            }
         }
     }
 

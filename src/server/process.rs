@@ -12,6 +12,7 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::config::runtime::{DetectedJdk, LaunchConfig};
 use crate::server::ansi::LogLine;
+use crate::server::broker::{self, BrokerClient, BrokerInfo, BrokerLaunchSpec};
 use crate::server::rcon::send_rcon_command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +72,7 @@ pub enum ProcessEvent {
 pub struct ServerProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    broker: Option<BrokerClient>,
     external_pid: Option<u32>,
     tail_stop: Option<Arc<AtomicBool>>,
     rx: Option<Receiver<ProcessEvent>>,
@@ -90,6 +92,7 @@ impl ServerProcess {
         Self {
             child: None,
             stdin: None,
+            broker: None,
             external_pid: None,
             tail_stop: None,
             rx: None,
@@ -110,7 +113,11 @@ impl ServerProcess {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(|c| c.id()).or(self.external_pid)
+        self.broker
+            .as_ref()
+            .map(|b| b.server_pid)
+            .or_else(|| self.child.as_ref().map(|c| c.id()))
+            .or(self.external_pid)
     }
 
     pub fn is_restart_pending(&self) -> bool {
@@ -121,9 +128,16 @@ impl ServerProcess {
         self.restart_pending = false;
     }
 
-    /// Scan OS processes for an already-running Soulshale server belonging to `server_bin` or `working_dir`.
+    /// Scan for a live Soulshale broker first, then fall back to OS process lookup.
     pub fn detect_external(&mut self, server_bin: &Path, working_dir: &Path) -> Option<u32> {
         self.sys_probe.refresh_processes(ProcessesToUpdate::All, true);
+        if let Some(info) = BrokerInfo::load(working_dir) {
+            if self.sys_probe.process(Pid::from_u32(info.server_pid)).is_some() {
+                return Some(info.server_pid);
+            }
+            BrokerInfo::remove(working_dir);
+        }
+
         let self_pid = std::process::id();
         let target_bin = normalize_path(server_bin);
         let target_dir = normalize_path(working_dir);
@@ -154,15 +168,26 @@ impl ServerProcess {
         None
     }
 
-    /// Attach to an externally running Soulshale process and tail its `logs/latest.log`.
+    /// Reconnect to an existing broker if present (full control, zero RCON),
+    /// otherwise attach read-only to an external Soulshale process via `logs/latest.log`.
     pub fn attach_external(&mut self, pid: u32, working_dir: &Path) {
         self.stop_tailer();
         self.child = None;
         self.stdin = None;
+        self.broker = None;
+
+        let (tx, rx) = mpsc::channel::<ProcessEvent>();
+        if let Some(client) = broker::try_connect(working_dir, tx.clone()) {
+            self.external_pid = None;
+            self.state = client.initial_state;
+            self.broker = Some(client);
+            self.rx = Some(rx);
+            return;
+        }
+
         self.external_pid = Some(pid);
         self.state = ServerState::Attached(pid);
 
-        let (tx, rx) = mpsc::channel::<ProcessEvent>();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let log_path = working_dir.join("logs").join("latest.log");
         spawn_log_tailer(log_path, tx, stop_flag.clone());
@@ -173,6 +198,9 @@ impl ServerProcess {
 
     pub fn detach_external(&mut self) {
         self.stop_tailer();
+        if let Some(mut b) = self.broker.take() {
+            b.detach();
+        }
         self.external_pid = None;
         self.rx = None;
         self.state = ServerState::Stopped;
@@ -191,13 +219,16 @@ impl ServerProcess {
         launch_cfg: &LaunchConfig,
         jdks: &[DetectedJdk],
     ) -> Result<(), String> {
-        if self.child.is_some() || self.external_pid.is_some() {
+        if self.broker.is_some() || self.child.is_some() || self.external_pid.is_some() {
             return Err("Server is already running or attached".into());
         }
 
         // Guard against launching a duplicate server if Soulshale is already running externally
         if let Some(existing_pid) = self.detect_external(server_bin, working_dir) {
             self.attach_external(existing_pid, working_dir);
+            if self.broker.is_some() {
+                return Ok(());
+            }
             return Err(format!(
                 "Soulshale is already running (PID {existing_pid}) — attached instead of starting a duplicate."
             ));
@@ -210,14 +241,42 @@ impl ServerProcess {
             ));
         }
 
+        let extra_args: Vec<String> = launch_cfg
+            .extra_args
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let java_home = launch_cfg.effective_java_home(jdks);
+
+        // Preferred path: spawn detached loopback broker so killing/reopening the GUI keeps full control.
+        let (tx, rx) = mpsc::channel::<ProcessEvent>();
+        let spec = BrokerLaunchSpec {
+            server_bin: server_bin.to_path_buf(),
+            working_dir: working_dir.to_path_buf(),
+            extra_args: extra_args.clone(),
+            accept_eula: launch_cfg.accept_eula,
+            java_home: java_home.clone(),
+        };
+        if let Ok(client) = broker::spawn_and_connect(&spec, tx.clone()) {
+            self.child = None;
+            self.stdin = None;
+            self.external_pid = None;
+            self.state = client.initial_state;
+            self.broker = Some(client);
+            self.rx = Some(rx);
+            self.restart_pending = false;
+            return Ok(());
+        }
+
+        // Fallback: direct child spawn (used if broker exe spawn fails).
         let mut cmd = Command::new(server_bin);
         cmd.current_dir(working_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        if !launch_cfg.extra_args.trim().is_empty() {
-            cmd.args(launch_cfg.extra_args.split_whitespace());
+        if !extra_args.is_empty() {
+            cmd.args(&extra_args);
         }
 
         if launch_cfg.accept_eula {
@@ -227,7 +286,7 @@ impl ServerProcess {
         cmd.env("FORCE_COLOR", "1");
 
         // Inject highest/selected JDK (e.g. JDK 25) so Open Bukkit Layer loads Java plugins cleanly
-        if let Some(java_home) = launch_cfg.effective_java_home(jdks) {
+        if let Some(java_home) = java_home {
             cmd.env("JAVA_HOME", &java_home);
             let mut new_path_entries = vec![
                 java_home.join("bin"),
@@ -256,8 +315,6 @@ impl ServerProcess {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        let (tx, rx) = mpsc::channel::<ProcessEvent>();
-
         if let Some(out) = stdout {
             spawn_reader(out, tx.clone());
         }
@@ -267,6 +324,7 @@ impl ServerProcess {
 
         self.child = Some(child);
         self.stdin = stdin;
+        self.broker = None;
         self.external_pid = None;
         self.rx = Some(rx);
         self.state = ServerState::Starting;
@@ -275,6 +333,11 @@ impl ServerProcess {
     }
 
     pub fn send_command(&mut self, cmd: &str, rcon: &RconSettings) -> Result<Option<String>, String> {
+        if let Some(broker) = self.broker.as_mut() {
+            broker.send_command(cmd)?;
+            return Ok(None);
+        }
+
         if let Some(stdin) = self.stdin.as_mut() {
             let clean = cmd.trim().trim_start_matches('/');
             writeln!(stdin, "{clean}")
@@ -293,7 +356,7 @@ impl ServerProcess {
                 });
             }
             return Err(
-                "Attached to external server (no stdin pipe). Enable RCON in Config tab to send commands, or Stop & Start from GUI."
+                "Attached to external server (no broker/stdin pipe). Enable RCON in Config tab to send commands, or Stop & Start from GUI."
                     .into(),
             );
         }
@@ -302,6 +365,12 @@ impl ServerProcess {
     }
 
     pub fn stop_graceful(&mut self, rcon: &RconSettings) -> Result<(), String> {
+        if let Some(broker) = self.broker.as_mut() {
+            self.state = ServerState::Stopping;
+            broker.stop_graceful()?;
+            return Ok(());
+        }
+
         if self.child.is_some() {
             self.state = ServerState::Stopping;
             let _ = self.send_command("stop", rcon)?;
@@ -335,6 +404,11 @@ impl ServerProcess {
     pub fn force_kill(&mut self) -> Result<(), String> {
         self.restart_pending = false;
         self.stop_tailer();
+        if let Some(mut broker) = self.broker.take() {
+            let _ = broker.force_kill();
+            self.state = ServerState::Stopped;
+            return Ok(());
+        }
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -357,6 +431,16 @@ impl ServerProcess {
             while let Ok(ev) = rx.try_recv() {
                 events.push(ev);
             }
+        }
+
+        if self.broker.is_some() {
+            let exited = events.iter().any(|ev| matches!(ev, ProcessEvent::Exited(_)));
+            if exited {
+                self.broker = None;
+                self.rx = None;
+                self.state = ServerState::Stopped;
+            }
+            return events;
         }
 
         if let Some(child) = self.child.as_mut() {
@@ -399,7 +483,11 @@ impl ServerProcess {
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         self.stop_tailer();
-        // NEVER kill an externally attached server when the user closes the GUI!
+        // NEVER kill a broker-managed or externally attached server when the user closes the GUI!
+        if let Some(mut b) = self.broker.take() {
+            b.detach();
+            return;
+        }
         if self.child.is_some() {
             let dummy = RconSettings::default();
             let _ = self.stop_graceful(&dummy);

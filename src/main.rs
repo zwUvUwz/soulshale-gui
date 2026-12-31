@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -5,6 +7,7 @@ use clap::Parser;
 use egui::Vec2;
 
 use soulshale_gui::headless::run_headless;
+use soulshale_gui::server::broker::run_broker_from_spec;
 use soulshale_gui::server::process::default_working_dir;
 use soulshale_gui::ui::app::SoulshaleApp;
 use soulshale_gui::ui::theme::{apply_palette, build_app_icon, install_system_fonts, Palette};
@@ -45,6 +48,14 @@ struct Args {
     #[arg(long)]
     theme: Option<String>,
 
+    /// Internal detached broker mode keeping server pipes alive across GUI restarts
+    #[arg(long, hide = true)]
+    broker: bool,
+
+    /// Internal path to the JSON launch spec file for `--broker`
+    #[arg(long, hide = true)]
+    broker_spec: Option<PathBuf>,
+
     /// Extra arguments forwarded to Soulshale in headless mode
     #[arg(last = true)]
     server_args: Vec<String>,
@@ -52,6 +63,13 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    if args.broker {
+        let Some(spec_path) = args.broker_spec.as_deref() else {
+            eprintln!("[SoulshaleBroker] Missing --broker-spec <path>");
+            return ExitCode::FAILURE;
+        };
+        return run_broker_from_spec(spec_path);
+    }
     let working_dir = args.dir.unwrap_or_else(default_working_dir);
     let server_bin = resolve_server_binary(args.server.as_deref(), &working_dir);
 
